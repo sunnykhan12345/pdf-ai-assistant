@@ -7,8 +7,11 @@ import { fileURLToPath } from "url";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Absolute path to backend/documents/ so uploads always land in the same folder
-export const DOCUMENTS_DIR = path.resolve(__dirname, "../documents");
+// Use /tmp on Vercel (serverless filesystem is read-only outside /tmp),
+// and keep backend/documents/ for local development.
+export const DOCUMENTS_DIR = process.env.VERCEL
+  ? "/tmp/pdf_assistant_documents"
+  : path.resolve(__dirname, "../documents");
 
 // Make sure the upload folder exists before Multer tries to save a file
 if (!fs.existsSync(DOCUMENTS_DIR)) {

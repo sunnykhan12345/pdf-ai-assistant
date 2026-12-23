@@ -15,15 +15,41 @@ const app = express();
 const PORT = process.env.PORT || 5000;
 const FRONTEND_URL = process.env.FRONTEND_URL || "http://localhost:3000";
 
-// Allow requests from our Next.js frontend
+// Allow single or comma-separated frontend origins (e.g. localhost + Vercel URL)
+const allowedOrigins = FRONTEND_URL.split(",")
+  .map((url) => url.trim().replace(/\/$/, ""))
+  .filter(Boolean);
+
 app.use(
   cors({
-    origin: FRONTEND_URL,
+    origin: (origin, callback) => {
+      // Allow server-to-server / curl requests with no Origin header
+      if (!origin) return callback(null, true);
+      const normalized = origin.replace(/\/$/, "");
+      if (allowedOrigins.includes("*") || allowedOrigins.includes(normalized)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`CORS blocked for origin: ${origin}`));
+    },
   })
 );
 
 // Parse incoming JSON request bodies (for example, chat messages)
 app.use(express.json());
+
+// Friendly root route (useful when opening the deployed Vercel backend URL)
+app.get("/", (req, res) => {
+  res.json({
+    name: "PDF AI Assistant API",
+    status: "ok",
+    health: "/api/health",
+    vectorStore:
+      process.env.VECTOR_STORE === "memory" ||
+      (process.env.VERCEL && !process.env.CHROMA_URL)
+        ? "in-memory-cosine (serverless)"
+        : "chromadb",
+  });
+});
 
 // Simple health-check route to verify the server is running
 app.get("/api/health", (req, res) => {
@@ -48,7 +74,12 @@ app.use((err, req, res, next) => {
   });
 });
 
-app.listen(PORT, () => {
-  console.log(`Server running at http://localhost:${PORT}`);
-  console.log(`Health check: http://localhost:${PORT}/api/health`);
-});
+// Only start listening locally; Vercel invokes the exported Express app directly
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`Server running at http://localhost:${PORT}`);
+    console.log(`Health check: http://localhost:${PORT}/api/health`);
+  });
+}
+
+export default app;

@@ -1,3 +1,5 @@
+import fs from "fs";
+import { Document } from "@langchain/core/documents";
 import { Chroma } from "@langchain/community/vectorstores/chroma";
 import { ChromaClient } from "chromadb";
 import { getEmbeddings } from "../config/embeddings.js";
@@ -5,6 +7,56 @@ import { getEmbeddings } from "../config/embeddings.js";
 // Cached instances so we reuse one connection to ChromaDB across requests
 let chromaClientInstance = null;
 let vectorStoreInstance = null;
+
+// Serverless fallback storage (used on Vercel when CHROMA_URL is not configured)
+const MEMORY_VECTORS_FILE = process.env.VERCEL
+  ? "/tmp/pdf_assistant_vectors.json"
+  : null;
+let memoryVectorsCache = null;
+
+function shouldUseMemoryStore() {
+  return (
+    process.env.VECTOR_STORE === "memory" ||
+    (Boolean(process.env.VERCEL) && !process.env.CHROMA_URL)
+  );
+}
+
+function loadMemoryVectors() {
+  if (memoryVectorsCache) return memoryVectorsCache;
+  if (MEMORY_VECTORS_FILE && fs.existsSync(MEMORY_VECTORS_FILE)) {
+    try {
+      const raw = fs.readFileSync(MEMORY_VECTORS_FILE, "utf-8");
+      memoryVectorsCache = raw ? JSON.parse(raw) : [];
+      return memoryVectorsCache;
+    } catch {
+      memoryVectorsCache = [];
+      return memoryVectorsCache;
+    }
+  }
+  memoryVectorsCache = [];
+  return memoryVectorsCache;
+}
+
+function saveMemoryVectors(items) {
+  memoryVectorsCache = items;
+  if (MEMORY_VECTORS_FILE) {
+    fs.writeFileSync(MEMORY_VECTORS_FILE, JSON.stringify(items), "utf-8");
+  }
+}
+
+function cosineDistance(vecA, vecB) {
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  const len = Math.min(vecA.length, vecB.length);
+  for (let i = 0; i < len; i++) {
+    dot += vecA[i] * vecB[i];
+    normA += vecA[i] * vecA[i];
+    normB += vecB[i] * vecB[i];
+  }
+  if (normA === 0 || normB === 0) return 1;
+  return 1 - dot / (Math.sqrt(normA) * Math.sqrt(normB));
+}
 
 /**
  * Parses CHROMA_URL (e.g. "http://localhost:8000") into host, port, and ssl
@@ -71,13 +123,32 @@ export async function addChunksToVectorStore(chunks) {
     return [];
   }
 
-  const vectorStore = await getVectorStore();
-
   // Give every chunk a predictable, unique ID (e.g. "doc-123-chunk-0").
   // Re-adding the same ID safely overwrites it instead of creating duplicates!
   const ids = chunks.map(
     (chunk) => `${chunk.metadata.documentId}-chunk-${chunk.metadata.chunkIndex}`
   );
+
+  // Serverless fallback: embed with Gemini & store cosine vectors in /tmp JSON
+  if (shouldUseMemoryStore()) {
+    const embeddings = getEmbeddings();
+    const texts = chunks.map((chunk) => chunk.pageContent);
+    const vectors = await embeddings.embedDocuments(texts);
+
+    const existing = loadMemoryVectors().filter((item) => !ids.includes(item.id));
+    for (let i = 0; i < chunks.length; i++) {
+      existing.push({
+        id: ids[i],
+        pageContent: chunks[i].pageContent,
+        metadata: chunks[i].metadata,
+        embedding: vectors[i],
+      });
+    }
+    saveMemoryVectors(existing);
+    return ids;
+  }
+
+  const vectorStore = await getVectorStore();
 
   // Under the hood, addDocuments() does two steps:
   //   1. Calls embeddings.embedDocuments(texts) → Google Gemini returns vectors
@@ -99,6 +170,29 @@ export async function addChunksToVectorStore(chunks) {
  * @returns {Promise<Array<[Document, number]>>} Matching [document, score] pairs.
  */
 export async function searchSimilarChunks(query, k = 4, filter = undefined) {
+  if (shouldUseMemoryStore()) {
+    const items = loadMemoryVectors();
+    const filtered =
+      filter && filter.documentId
+        ? items.filter((item) => item.metadata?.documentId === filter.documentId)
+        : items;
+
+    if (filtered.length === 0) {
+      return [];
+    }
+
+    const embeddings = getEmbeddings();
+    const queryVector = await embeddings.embedQuery(query);
+
+    return filtered
+      .map((item) => [
+        new Document({ pageContent: item.pageContent, metadata: item.metadata }),
+        cosineDistance(queryVector, item.embedding),
+      ])
+      .sort((a, b) => a[1] - b[1])
+      .slice(0, k);
+  }
+
   const vectorStore = await getVectorStore();
 
   // Under the hood:
@@ -137,6 +231,14 @@ export async function getRetriever({ k = 4, filter = undefined } = {}) {
  * @param {string} documentId - The documentId attached to each chunk's metadata.
  */
 export async function deleteDocumentVectors(documentId) {
+  if (shouldUseMemoryStore()) {
+    const remaining = loadMemoryVectors().filter(
+      (item) => item.metadata?.documentId !== documentId
+    );
+    saveMemoryVectors(remaining);
+    return;
+  }
+
   const vectorStore = await getVectorStore();
   await vectorStore.delete({
     filter: { documentId },
@@ -147,6 +249,10 @@ export async function deleteDocumentVectors(documentId) {
  * Returns how many chunk vectors are currently stored in the ChromaDB collection.
  */
 export async function getVectorCount() {
+  if (shouldUseMemoryStore()) {
+    return loadMemoryVectors().length;
+  }
+
   const vectorStore = await getVectorStore();
   const collection = await vectorStore.ensureCollection();
   return collection.count();
