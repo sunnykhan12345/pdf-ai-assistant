@@ -1,0 +1,29 @@
+# Dependencies
+node_modules/
+frontend/node_modules/
+backend/node_modules/
+
+# Environment variables (NEVER commit API keys!)
+.env
+.env.local
+backend/.env
+frontend/.env.local
+
+# Next.js build output
+frontend/.next/
+frontend/out/
+
+# Uploaded PDF documents (user data)
+backend/documents/*.pdf
+backend/documents/metadata.json
+
+# Logs and OS files
+*.log
+.DS_Store
+Thumbs.db
+
+# ChromaDB local persistence folder (if mounted locally)
+chroma_data/
+
+# Local demo video recordings
+*.mp4
