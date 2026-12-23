@@ -1,4 +1,5 @@
 {
+  "installCommand": "npm install --legacy-peer-deps",
   "functions": {
     "index.js": {
       "maxDuration": 60
